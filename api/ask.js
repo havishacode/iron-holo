@@ -1,0 +1,5 @@
+import { handleAsk, clientIp, respond } from './_core.js';
+
+export default async function handler(req, res) {
+  respond(res, await handleAsk(req.method, req.body, clientIp(req)));
+}
