@@ -8,7 +8,7 @@ const extraHosts = (process.env.VITE_ALLOWED_HOSTS || '')
 
 /** Serves /api/ask and /api/scan from `npm run dev` / `npm run preview`, the same code Vercel runs. */
 function localApi(env) {
-  for (const k of Object.keys(env)) if (k.startsWith('ANTHROPIC_')) process.env[k] = env[k];
+  for (const k of Object.keys(env)) if (/^(ANTHROPIC_|GEMINI_|GOOGLE_API_KEY|AI_PROVIDER)/.test(k)) process.env[k] = env[k];
 
   const readJson = (req) => new Promise((resolve) => {
     let size = 0;

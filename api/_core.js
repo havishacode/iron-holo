@@ -2,8 +2,11 @@
    in this folder and by the Vite dev/preview middleware, so `npm run dev` behaves
    like production. The API key is read from the environment only. */
 
-const API_URL = 'https://api.anthropic.com/v1/messages';
-const DEFAULT_MODEL = 'claude-sonnet-5-5';
+const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
+const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
+const GEMINI_URL = (model) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+// tried in order; the next one is used if a model is unavailable to your key
+const DEFAULT_GEMINI_MODELS = 'gemini-3.5-flash-lite,gemini-3.5-flash';
 
 /* ---- tiny per-instance rate limiter (best effort; use Vercel's firewall for real limits) ---- */
 const hits = new Map();
@@ -20,23 +23,87 @@ function limited(ip, key, max, windowMs = 60000) {
 const clip = (v, n) => String(v ?? '').replace(/[\u0000-\u001f\u007f]/g, ' ').trim().slice(0, n);
 const fail = (status, code, error) => ({ status, body: { code, error } });
 
-async function callClaude({ system, messages, maxTokens }) {
-  const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) return fail(501, 'no_key', 'ANTHROPIC_API_KEY is not set on the server.');
+/** which provider to use: AI_PROVIDER forces one, otherwise whichever key is set (Gemini first) */
+function provider() {
+  const gem = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  const ant = process.env.ANTHROPIC_API_KEY;
+  const forced = String(process.env.AI_PROVIDER || '').toLowerCase();
+  if (forced === 'anthropic' && ant) return 'anthropic';
+  if (forced === 'gemini' && gem) return 'gemini';
+  if (gem) return 'gemini';
+  if (ant) return 'anthropic';
+  return null;
+}
+
+/* messages are { role: 'user' | 'assistant', text, image?: { mime, data } } */
+async function callAnthropic({ system, messages, maxTokens }) {
   let res;
   try {
-    res = await fetch(API_URL, {
+    res = await fetch(ANTHROPIC_URL, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'x-api-key': key, 'anthropic-version': '2023-06-01' },
-      body: JSON.stringify({ model: process.env.ANTHROPIC_MODEL || DEFAULT_MODEL, max_tokens: maxTokens, system, messages }),
+      headers: { 'content-type': 'application/json', 'x-api-key': process.env.ANTHROPIC_API_KEY, 'anthropic-version': '2023-06-01' },
+      body: JSON.stringify({
+        model: process.env.ANTHROPIC_MODEL || DEFAULT_ANTHROPIC_MODEL,
+        max_tokens: maxTokens,
+        system,
+        messages: messages.map((m) => ({
+          role: m.role,
+          content: m.image
+            ? [{ type: 'image', source: { type: 'base64', media_type: m.image.mime, data: m.image.data } }, { type: 'text', text: m.text }]
+            : m.text,
+        })),
+      }),
     });
   } catch {
     return fail(502, 'upstream', 'Could not reach the Anthropic API.');
   }
   const data = await res.json().catch(() => ({}));
+  if (res.status === 401 || res.status === 403) return fail(502, 'bad_key', data?.error?.message || 'The API key was rejected.');
   if (!res.ok) return fail(res.status === 429 ? 429 : 502, res.status === 429 ? 'rate_limited' : 'upstream', data?.error?.message || `Anthropic API error ${res.status}`);
   const text = (data.content || []).filter((b) => b.type === 'text').map((b) => b.text).join('').trim();
-  return { status: 200, text };
+  return text ? { status: 200, text } : fail(502, 'upstream', 'The model returned no text.');
+}
+
+async function callGemini({ system, messages, maxTokens, json }) {
+  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
+  const models = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODELS).split(',').map((m) => m.trim()).filter(Boolean);
+  const body = JSON.stringify({
+    systemInstruction: { parts: [{ text: system }] },
+    contents: messages.map((m) => ({
+      role: m.role === 'assistant' ? 'model' : 'user',
+      parts: [...(m.image ? [{ inlineData: { mimeType: m.image.mime, data: m.image.data } }] : []), { text: m.text }],
+    })),
+    // generous cap: some Gemini models spend part of the budget on hidden reasoning
+    generationConfig: { maxOutputTokens: Math.max(maxTokens * 3, 800), temperature: 0.6, ...(json ? { responseMimeType: 'application/json' } : {}) },
+  });
+
+  let last = fail(502, 'upstream', 'No Gemini model answered.');
+  for (const model of models) {
+    let res;
+    try {
+      res = await fetch(GEMINI_URL(model), { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body });
+    } catch {
+      return fail(502, 'upstream', 'Could not reach the Gemini API.');
+    }
+    const data = await res.json().catch(() => ({}));
+    if (res.ok) {
+      const text = (data.candidates?.[0]?.content?.parts || []).filter((p) => p.text && !p.thought).map((p) => p.text).join('').trim();
+      if (text) return { status: 200, text };
+      last = fail(502, 'upstream', 'Gemini returned no text (the answer may have been blocked).');
+      continue;
+    }
+    const msg = data?.error?.message || `Gemini API error ${res.status}`;
+    if (res.status === 429) return fail(429, 'rate_limited', msg);
+    if (res.status === 401 || res.status === 403 || /api key/i.test(msg)) return fail(502, 'bad_key', msg);
+    last = fail(502, 'upstream', msg); // 404 / 503 and similar: try the next model
+  }
+  return last;
+}
+
+async function callModel(args) {
+  const which = provider();
+  if (!which) return fail(501, 'no_key', 'No API key is set on the server. Add GEMINI_API_KEY (free tier) or ANTHROPIC_API_KEY.');
+  return which === 'gemini' ? callGemini(args) : callAnthropic(args);
 }
 
 const ASK_SYSTEM = `You are J.A.R.V.I.S., the voice of a holographic 3D model explorer. The user is looking at an exploded 3D point-cloud model and talking to you.
@@ -47,6 +114,8 @@ Rules:
 - You cannot control the app; it handles commands itself. If you are unsure of a fact, say so.`;
 
 export async function handleAsk(method, body, ip) {
+  // GET is a harmless status check: it reports which provider is configured, never the key
+  if (method === 'GET') return { status: 200, body: { ok: true, configured: !!provider(), provider: provider() } };
   if (method !== 'POST') return fail(405, 'method', 'POST only.');
   if (limited(ip, 'ask', 20)) return fail(429, 'rate_limited', 'Too many requests.');
   const question = clip(body?.question, 500);
@@ -58,13 +127,13 @@ export async function handleAsk(method, body, ip) {
   const system = `${ASK_SYSTEM}\n\nModel on screen: ${clip(body?.model?.name, 80)}. ${clip(body?.model?.subtitle, 300)}\n${sel}\nParts:\n${parts}`;
 
   const history = (Array.isArray(body?.history) ? body.history : []).slice(-6)
-    .map((h) => ({ role: h?.role === 'assistant' ? 'assistant' : 'user', content: clip(h?.text, 300) }))
-    .filter((h) => h.content);
-  const messages = [...history, { role: 'user', content: question }];
+    .map((h) => ({ role: h?.role === 'assistant' ? 'assistant' : 'user', text: clip(h?.text, 300) }))
+    .filter((h) => h.text);
+  const messages = [...history, { role: 'user', text: question }];
   // the API needs the first message to be from the user
   while (messages.length && messages[0].role !== 'user') messages.shift();
 
-  const out = await callClaude({ system, messages, maxTokens: 300 });
+  const out = await callModel({ system, messages, maxTokens: 300 });
   if (out.status !== 200) return out;
   return { status: 200, body: { answer: out.text.replace(/[*_#`]/g, '') } };
 }
@@ -84,13 +153,11 @@ export async function handleScan(method, body, ip) {
     .map((x) => ({ id: clip(x?.id, 30), name: clip(x?.name, 60) })).filter((x) => x.id);
   const system = `${SCAN_SYSTEM}\n\nAvailable models:\n${models.map((x) => `- ${x.id}: ${x.name}`).join('\n')}`;
 
-  const out = await callClaude({
+  const out = await callModel({
     system,
     maxTokens: 200,
-    messages: [{ role: 'user', content: [
-      { type: 'image', source: { type: 'base64', media_type: 'image/jpeg', data: m[1] } },
-      { type: 'text', text: 'What am I holding up?' },
-    ] }],
+    json: true,
+    messages: [{ role: 'user', text: 'What am I holding up?', image: { mime: 'image/jpeg', data: m[1] } }],
   });
   if (out.status !== 200) return out;
 

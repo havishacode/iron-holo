@@ -93,23 +93,33 @@ Sliders in the left panel control the explosion and its intensity. The top-right
 
 ### Enabling AI answers and object scan
 
-Questions and scan call Claude through two small server routes, `api/ask.js` and `api/scan.js`, so the key is never in the browser. Without a key, "what does X do" still works from the part cards, and everything else works as before.
+Questions and scan call an AI model through two small server routes, `api/ask.js` and `api/scan.js`, so the key is never in the browser. Without a key, "what does X do" still works from the part cards and everything else works as before.
+
+Pick one provider (Gemini has a free tier, no billing needed):
+
+| Provider | Variable | Notes |
+|---|---|---|
+| Google Gemini (free tier) | `GEMINI_API_KEY` | Create a key at https://aistudio.google.com/apikey. Optional `GEMINI_MODEL` takes a comma-separated list, tried in order. |
+| Anthropic Claude (paid) | `ANTHROPIC_API_KEY` | Optional `ANTHROPIC_MODEL`. |
+
+If both are set, Gemini is used unless `AI_PROVIDER=anthropic`.
 
 ```bash
-cp .env.example .env     # then paste your key: ANTHROPIC_API_KEY=sk-ant-...
+cp .env.example .env     # paste your key after GEMINI_API_KEY=
 npm run dev              # the Vite dev server serves /api/* from the same code
 ```
 
-On Vercel, add `ANTHROPIC_API_KEY` under Project, Settings, Environment Variables, then redeploy. Optional `ANTHROPIC_MODEL` overrides the default model name. `.env` is git-ignored: never prefix the key with `VITE_`.
+On Vercel, add the variable under Project, Settings, Environment Variables, then redeploy. `.env` is git-ignored. Never prefix a key with `VITE_`.
 
-The routes have a small per-instance rate limit (20 questions and 6 scans per minute per IP). That is best effort on serverless, so if the site is public, add a spending limit on your Anthropic account and consider Vercel's firewall rate limiting too.
+Free tiers have low limits (a handful of requests per minute) and their models and quotas change. If JARVIS says the language core is at its limit, wait a minute. If every model fails, open AI Studio, see which models your key can use, and list them in `GEMINI_MODEL`. The routes also have their own small rate limit (20 questions and 6 scans per minute per IP, best effort on serverless).
 
 ### Privacy
 
 - Hand tracking: local. The camera video never leaves the browser.
 - Voice recognition: Chrome and Edge send microphone audio to their speech service while the mic is on (Safari may use on-device or Apple servers). If that matters to you, leave the mic off and type instead.
-- Questions: the question, the model name, the part names and descriptions, and your last few exchanges go to your server and on to Anthropic.
-- Scan: one downscaled JPEG frame goes to your server and on to Anthropic, only when you press Scan or say "scan this".
+- Questions: the question, the model name, the part names and descriptions, and your last few exchanges go to your server and on to the AI provider you configured (Google or Anthropic).
+- Scan: one downscaled JPEG frame goes to your server and on to that provider, only when you press Scan or say "scan this".
+- Free tiers: providers' free tiers may use submitted content to improve their products. Read your provider's terms before scanning anything private, or use a paid key.
 
 ### Tests
 

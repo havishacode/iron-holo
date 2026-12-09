@@ -31,6 +31,7 @@ const ui = {
   chips: $('chips'), toast: $('toast'), banner: $('banner'),
   gestItems: Array.from(document.querySelectorAll('#gest li')),
   tHud: $('t-hud'), tMic: $('t-mic'), tSpeak: $('t-speak'),
+  jVoice: $('j-voice'), jTest: $('j-test'),
   jState: $('j-state'), jForm: $('j-form'), jInput: $('j-input'), jReply: $('j-reply'),
   assembly: $('assembly'), aCount: $('a-count'), aTitle: $('a-title'), aText: $('a-text'), aFill: $('a-fill'),
   aPrev: $('a-prev'), aPlay: $('a-play'), aNext: $('a-next'), aExit: $('a-exit'),
@@ -663,7 +664,32 @@ const voice = new Voice({
   onWake: () => say('Yes, sir?'),
   onCommand: (text) => runCommand(text),
   onError: (msg) => { toast(msg, 4500); ui.jReply.textContent = msg; ui.jReply.className = 'reply live'; },
+  onVoices: (list) => populateVoices(list),
 });
+voice.voiceName = prefs.voiceName || '';
+
+function populateVoices(list) {
+  ui.jVoice.innerHTML = '';
+  ui.jVoice.add(new Option(list.length ? 'Auto (British male if available)' : 'No voices found on this device', ''));
+  for (const v of list) ui.jVoice.add(new Option(`${v.name} (${v.lang})`, v.name));
+  ui.jVoice.value = list.some((v) => v.name === prefs.voiceName) ? prefs.voiceName : '';
+  ui.jVoice.disabled = !list.length;
+}
+populateVoices(voice.listVoices());
+
+ui.jVoice.addEventListener('change', () => {
+  prefs.voiceName = ui.jVoice.value; savePrefs();
+  voice.setVoiceByName(ui.jVoice.value);
+  ui.jTest.click();
+});
+
+ui.jTest.addEventListener('click', () => {
+  voice.unlock();
+  if (!voice.voiceOut) ui.tSpeak.click();   // Test voice implies you want to hear him
+  say('Good day, sir. JARVIS voice check. All systems online.');
+});
+
+window.addEventListener('pointerdown', () => voice.unlock(), { once: true });
 voice.voiceOut = prefs.voiceOut !== false;
 ui.tSpeak.classList.toggle('on', voice.voiceOut);
 if (!voiceSupport.listen) ui.tMic.title = 'Voice input needs Chrome, Edge or Safari. You can still type.';
@@ -878,7 +904,7 @@ async function askQuestion(question, partIdx) {
     return answer;
   } catch (err) {
     if (err.code === 'no_key' || err.code === 'offline') {
-      toast(err.code === 'no_key' ? 'AI answers need ANTHROPIC_API_KEY on the server' : 'AI server not reachable', 3500);
+      toast(err.code === 'no_key' ? 'AI answers need an API key on the server (see README)' : 'AI server not reachable', 3500);
       return localAnswer(question, { parts, selected });
     }
     return friendlyError(err);

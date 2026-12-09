@@ -20,8 +20,11 @@ const FOLLOW_UP_MS = 6000;
 const PREFERRED = [/Google UK English Male/i, /\bDaniel\b/i, /\bArthur\b/i, /\bOliver\b/i, /UK English Male/i];
 
 export class Voice {
-  constructor({ onState, onHeard, onWake, onCommand, onError } = {}) {
-    this.cb = { onState, onHeard, onWake, onCommand, onError };
+  constructor({ onState, onHeard, onWake, onCommand, onError, onVoices } = {}) {
+    this.cb = { onState, onHeard, onWake, onCommand, onError, onVoices };
+    this.voiceName = '';
+    this.unlocked = false;
+    this.errored = false;
     this.state = 'off';
     this.wanted = false;
     this.rec = null;
@@ -33,14 +36,39 @@ export class Voice {
     this.heardAt = 0;
     this.voice = null;
     if (synth) {
-      const load = () => { this.voice = this._pick(); };
+      const load = () => { this.voice = this._pick(); this.cb.onVoices?.(this.listVoices()); };
       load();
       synth.addEventListener?.('voiceschanged', load);
+      // some browsers never fire voiceschanged: look again shortly after load
+      setTimeout(load, 600);
+      setTimeout(load, 2200);
     }
+  }
+
+  /** English voices first (British, then Indian, then the rest); any voice if there is no English one */
+  listVoices() {
+    if (!synth) return [];
+    const all = synth.getVoices();
+    const en = all.filter((v) => /^en/i.test(v.lang));
+    const rank = (v) => (/en[-_]GB/i.test(v.lang) ? 0 : /en[-_]IN/i.test(v.lang) ? 1 : 2);
+    return (en.length ? en : all).slice().sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
+  }
+
+  setVoiceByName(name) {
+    this.voiceName = name || '';
+    this.voice = this._pick();
+  }
+
+  /** browsers (iOS Safari especially) only allow speech after a tap: do a silent utterance on the first one */
+  unlock() {
+    if (!synth || this.unlocked) return;
+    this.unlocked = true;
+    try { const u = new SpeechSynthesisUtterance(' '); u.volume = 0; synth.speak(u); } catch { /* ignore */ }
   }
 
   _pick() {
     const list = synth.getVoices();
+    if (this.voiceName) { const chosen = list.find((v) => v.name === this.voiceName); if (chosen) return chosen; }
     for (const re of PREFERRED) { const v = list.find((x) => re.test(x.name)); if (v) return v; }
     return list.find((v) => /en[-_]GB/i.test(v.lang)) || list.find((v) => /^en/i.test(v.lang)) || null;
   }
@@ -177,10 +205,24 @@ export class Voice {
     this._set('speaking');
 
     u.onend = finish;
-    u.onerror = finish;
+    u.onerror = (e) => {
+      const code = e?.error;
+      if (!this.errored && code && code !== 'interrupted' && code !== 'canceled') {
+        this.errored = true;
+        this.cb.onError?.(code === 'not-allowed'
+          ? 'The browser blocked speech. Click the page once, then press Test voice.'
+          : 'The browser could not speak. Pick another voice, or check that your device has a text-to-speech voice installed.');
+      }
+      finish();
+    };
     // some browsers never fire onend (hidden tab, voice change): don't stay deaf
     setTimeout(finish, Math.min(25000, 1500 + text.length * 95));
-    synth.speak(u);
+    // speaking in the same tick as cancel() is silently dropped by Chrome
+    setTimeout(() => {
+      if (my !== this.token) return;
+      try { synth.resume(); } catch { /* ignore */ }
+      synth.speak(u);
+    }, 60);
   }
 
   cancelSpeech() {
