@@ -4,9 +4,26 @@
 
 const ANTHROPIC_URL = 'https://api.anthropic.com/v1/messages';
 const DEFAULT_ANTHROPIC_MODEL = 'claude-sonnet-5-5';
-const GEMINI_URL = (model) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`;
+// Two Google back-ends share one request format but differ in address and model availability.
+//  - Gemini Developer API: keys from aistudio.google.com, they start with "AIza"
+//  - Vertex AI express mode: keys from Google Cloud, they start with "AQ."
+const GEMINI_URL = {
+  gemini: (model) => `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`,
+  vertex: (model) => `https://aiplatform.googleapis.com/v1/publishers/google/models/${encodeURIComponent(model)}:generateContent`,
+};
 // tried in order; the next one is used if a model is unavailable to your key
-const DEFAULT_GEMINI_MODELS = 'gemini-3.5-flash-lite,gemini-3.5-flash';
+const DEFAULT_GEMINI_MODELS = {
+  gemini: 'gemini-3.5-flash-lite,gemini-3.5-flash',
+  vertex: 'gemini-2.5-flash,gemini-2.5-flash-lite,gemini-3.5-flash-lite,gemini-3.5-flash',
+};
+
+const geminiKey = () => process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY || '';
+/** GEMINI_BACKEND=gemini|vertex forces one; otherwise it is guessed from the key's prefix */
+function geminiBackend() {
+  const forced = String(process.env.GEMINI_BACKEND || '').toLowerCase();
+  if (forced === 'gemini' || forced === 'vertex') return forced;
+  return geminiKey().startsWith('AQ.') ? 'vertex' : 'gemini';
+}
 
 /* ---- tiny per-instance rate limiter (best effort; use Vercel's firewall for real limits) ---- */
 const hits = new Map();
@@ -65,8 +82,9 @@ async function callAnthropic({ system, messages, maxTokens }) {
 }
 
 async function callGemini({ system, messages, maxTokens, json }) {
-  const key = process.env.GEMINI_API_KEY || process.env.GOOGLE_API_KEY;
-  const models = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODELS).split(',').map((m) => m.trim()).filter(Boolean);
+  const key = geminiKey();
+  const backend = geminiBackend();
+  const models = (process.env.GEMINI_MODEL || DEFAULT_GEMINI_MODELS[backend]).split(',').map((m) => m.trim()).filter(Boolean);
   const body = JSON.stringify({
     systemInstruction: { parts: [{ text: system }] },
     contents: messages.map((m) => ({
@@ -81,7 +99,7 @@ async function callGemini({ system, messages, maxTokens, json }) {
   for (const model of models) {
     let res;
     try {
-      res = await fetch(GEMINI_URL(model), { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body });
+      res = await fetch(GEMINI_URL[backend](model), { method: 'POST', headers: { 'content-type': 'application/json', 'x-goog-api-key': key }, body });
     } catch {
       return fail(502, 'upstream', 'Could not reach the Gemini API.');
     }
@@ -115,7 +133,7 @@ Rules:
 
 export async function handleAsk(method, body, ip) {
   // GET is a harmless status check: it reports which provider is configured, never the key
-  if (method === 'GET') return { status: 200, body: { ok: true, configured: !!provider(), provider: provider() } };
+  if (method === 'GET') return { status: 200, body: { ok: true, configured: !!provider(), provider: provider(), backend: provider() === 'gemini' ? geminiBackend() : provider() } };
   if (method !== 'POST') return fail(405, 'method', 'POST only.');
   if (limited(ip, 'ask', 20)) return fail(429, 'rate_limited', 'Too many requests.');
   const question = clip(body?.question, 500);

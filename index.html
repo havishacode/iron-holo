@@ -63,7 +63,24 @@
         <select id="j-voice" aria-label="JARVIS voice"><option value="">Loading voices…</option></select>
         <button id="j-test" type="button">Test voice</button>
       </div>
+      <div class="voice-row">
+        <select id="j-style" aria-label="Voice style"></select>
+      </div>
       <div id="j-reply" class="reply" aria-live="polite">Press the mic and say “Jarvis”, or type. Try “start assembly”, “show the helmet” or “what does the arc reactor do?”</div>
+    </section>
+
+    <section class="custom">
+      <details>
+        <summary>Teach JARVIS <span id="c-count">0</span></summary>
+        <p class="hint">Say “Jarvis, when I say <i>movie time</i>, say <i>enjoy the show</i>”, or “when I say <i>party</i>, do <i>explode and rotate left</i>”. Or add one here:</p>
+        <div class="c-form">
+          <input id="c-trigger" type="text" maxlength="60" placeholder="When I say…" aria-label="Phrase" />
+          <input id="c-reply" type="text" maxlength="200" placeholder="JARVIS replies… (optional)" aria-label="Reply" />
+          <input id="c-run" type="text" maxlength="200" placeholder="and does… e.g. explode, rotate left (optional)" aria-label="Actions" />
+          <button id="c-add" type="button">Add phrase</button>
+        </div>
+        <ul id="c-list"></ul>
+      </details>
     </section>
 
     <section class="assembly" id="assembly" hidden>

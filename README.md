@@ -71,7 +71,7 @@ Sliders in the left panel control the explosion and its intensity. The top-right
 
 **HUD** (`H`, or the top-right button). A cyan overlay in the style of the suit's display: heading tape and pitch ladder that follow the model's rotation, a reticle around the model, an explode gauge, live telemetry (model, parts, assembly %, tracking, voice, FPS), a target-lock bracket with a callout on the highlighted part, and a scan-in sweep whenever a model loads. All numbers are real, nothing is faked. It respects `prefers-reduced-motion`.
 
-**Voice** (`V`, or the mic button). Chrome, Edge and Safari. Say "Jarvis" followed by a command, or press the mic and just talk. After a command you have about six seconds to follow up without repeating the wake word. JARVIS answers aloud (toggle with the speaker button) and pauses listening while he talks so he never hears himself. Typing in the JARVIS box works in every browser and uses the same commands.
+**Voice** (`V`, or the mic button). Chrome, Edge and Safari. Say "Jarvis" followed by a command, or press the mic and just talk. After a command you have about six seconds to follow up without repeating the wake word. JARVIS answers aloud (toggle with the speaker button) and pauses listening while he talks so he never hears himself. Pick a voice and a style (Natural, Robot, Deep machine, Chirpy droid) in the JARVIS panel; styles change pitch and pacing, and pick a built-in robotic voice if your device has one (macOS and iOS do). Chrome's online Google voices ignore pitch, so for the strongest robot effect choose a local voice from the list. Typing in the JARVIS box works in every browser and uses the same commands.
 
 | Say | Does |
 |---|---|
@@ -87,6 +87,8 @@ Sliders in the left panel control the explosion and its intensity. The top-right
 | "add note: check the seal", "clear the note", "copy the share link" | notes and sharing |
 | "status", "help" | status readout, command list |
 
+**Teach JARVIS your own phrases.** Say "Jarvis, when I say movie time, say enjoy the show", or "when I say party, do explode and rotate left". "Forget movie time" removes one, and "what have I taught you" lists them. There is also a **Teach JARVIS** form in the panel. A phrase can reply, run commands (anything from the table above, in order; add `wait 2000` to pause), or both. Taught phrases are saved in that browser only. For phrases everyone should have, edit `src/custom-commands.js`: it already holds a few ("what time is it", "tell me a joke", "who are you", and "showtime", a short automatic demo). A taught or built-in phrase wins over a normal command with the same words.
+
 **Assembly guide.** Parts fly in one step at a time, in the order the suit is built, with JARVIS narrating. The not-yet-built parts stay as a faint blueprint. Play runs the whole sequence. In camera mode the peace sign advances a step. Other models get a generic guide (one part per step, in listed order). To write a custom one, add an `assembly: [{ parts: ['Part name'], title, text }]` array to a model.
 
 **Notes and share links.** Notes are saved per part in your browser (`localStorage`). "Copy share link" puts the model, explode level, angle, zoom, selected part and your notes for that model into the URL hash, so there is nothing to host. Opening such a link restores the view and shows the notes as read-only "shared notes".
@@ -99,7 +101,7 @@ Pick one provider (Gemini has a free tier, no billing needed):
 
 | Provider | Variable | Notes |
 |---|---|---|
-| Google Gemini (free tier) | `GEMINI_API_KEY` | Create a key at https://aistudio.google.com/apikey. Optional `GEMINI_MODEL` takes a comma-separated list, tried in order. |
+| Google Gemini (free tier) | `GEMINI_API_KEY` | Either a key from https://aistudio.google.com/apikey (starts `AIza`) or a Vertex AI express-mode key from Google Cloud (starts `AQ.`). The server picks the right Google endpoint from the prefix; override with `GEMINI_BACKEND=gemini` or `vertex`. Optional `GEMINI_MODEL` takes a comma-separated list, tried in order. |
 | Anthropic Claude (paid) | `ANTHROPIC_API_KEY` | Optional `ANTHROPIC_MODEL`. |
 
 If both are set, Gemini is used unless `AI_PROVIDER=anthropic`.
@@ -123,7 +125,7 @@ Free tiers have low limits (a handful of requests per minute) and their models a
 
 ### Tests
 
-`npm test` runs unit tests for the command parser and the share-link codec (Node 18+, no extra packages).
+`npm test` runs unit tests for the command parser, taught phrases and the share-link codec (Node 18+, no extra packages).
 
 ## Tips
 
@@ -140,6 +142,8 @@ src/voice.js         wake word, speech recognition, JARVIS voice
 src/commands.js      utterance -> intent (pure, unit-tested)
 src/ai.js            client for /api/ask and /api/scan, offline fallback
 src/share.js         share-link encode / decode (pure, unit-tested)
+src/custom.js        taught-phrase matching and parsing (pure, unit-tested)
+src/custom-commands.js  built-in phrases you can edit
 api/                 Vercel functions (ask, scan) + shared logic in _core.js
 src/handTracking.js  MediaPipe wrapper (2 hands, local files then CDN, GPU then CPU)
 src/gestureEngine.js landmarks -> gesture, openness, smoothed palm / fingertip / pinch, wrist roll

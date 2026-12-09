@@ -4,10 +4,12 @@ import { HandTracker, cameraError } from './handTracking.js';
 import { GestureEngine } from './gestureEngine.js';
 import { MODELS, getModel, getAliases, getAssembly } from './models/index.js';
 import { Hud } from './hud.js';
-import { Voice, voiceSupport } from './voice.js';
+import { Voice, voiceSupport, STYLES } from './voice.js';
 import { parseCommand } from './commands.js';
 import { askClaude, scanImage, localAnswer, friendlyError } from './ai.js';
 import { encodeShare, decodeShare, payloadFromHash } from './share.js';
+import { DEFAULT_COMMANDS } from './custom-commands.js';
+import { matchCustom, fillReply, parseTeach, sanitizeCustom } from './custom.js';
 
 /* ---------------- refs ---------------- */
 const $ = (id) => document.getElementById(id);
@@ -31,7 +33,8 @@ const ui = {
   chips: $('chips'), toast: $('toast'), banner: $('banner'),
   gestItems: Array.from(document.querySelectorAll('#gest li')),
   tHud: $('t-hud'), tMic: $('t-mic'), tSpeak: $('t-speak'),
-  jVoice: $('j-voice'), jTest: $('j-test'),
+  cCount: $('c-count'), cTrigger: $('c-trigger'), cReply: $('c-reply'), cRun: $('c-run'), cAdd: $('c-add'), cList: $('c-list'),
+  jVoice: $('j-voice'), jStyle: $('j-style'), jTest: $('j-test'),
   jState: $('j-state'), jForm: $('j-form'), jInput: $('j-input'), jReply: $('j-reply'),
   assembly: $('assembly'), aCount: $('a-count'), aTitle: $('a-title'), aText: $('a-text'), aFill: $('a-fill'),
   aPrev: $('a-prev'), aPlay: $('a-play'), aNext: $('a-next'), aExit: $('a-exit'),
@@ -667,6 +670,14 @@ const voice = new Voice({
   onVoices: (list) => populateVoices(list),
 });
 voice.voiceName = prefs.voiceName || '';
+for (const [key, st] of Object.entries(STYLES)) ui.jStyle.add(new Option(`Style: ${st.label}`, key));
+ui.jStyle.value = STYLES[prefs.voiceStyle] ? prefs.voiceStyle : 'natural';
+voice.setStyle(ui.jStyle.value);
+ui.jStyle.addEventListener('change', () => {
+  prefs.voiceStyle = ui.jStyle.value; savePrefs();
+  voice.setStyle(ui.jStyle.value);
+  ui.jTest.click();
+});
 
 function populateVoices(list) {
   ui.jVoice.innerHTML = '';
@@ -751,7 +762,7 @@ ui.tMic.addEventListener('click', () => {
 });
 
 /* ---------- command execution ---------- */
-const HELP_TEXT = 'I can explode or reassemble the model, walk you through the assembly, inspect parts, switch models, scan an object, take notes, share a link and answer questions. Try: what does the arc reactor do?';
+const HELP_TEXT = 'I can explode or reassemble the model, walk you through the assembly, inspect parts, switch models, scan an object, take notes, share a link and answer questions. You can also teach me phrases: say, when I say movie time, say enjoy the show. Try: what does the arc reactor do?';
 
 function commandContext() {
   return {
@@ -764,6 +775,12 @@ function commandContext() {
 
 async function runCommand(raw) {
   showHeard(raw, true);
+
+  const taught = handleTeaching(raw);
+  if (taught) { say(taught); return; }
+  const phrase = matchCustom(raw, [...custom, ...DEFAULT_COMMANDS]);
+  if (phrase) { await runCustom(phrase); return; }
+
   const cmd = parseCommand(raw, commandContext());
   const reply = await perform(cmd);
   if (reply) say(reply);
@@ -1113,6 +1130,89 @@ ui.jForm.addEventListener('submit', (e) => {
   ui.jInput.value = '';
   runCommand(v);
 });
+
+/* ---------- taught phrases ---------- */
+let custom = sanitizeCustom(store.get('holohand.custom', []));
+const saveCustom = () => store.set('holohand.custom', custom);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+function describeCustom(c) {
+  const bits = [];
+  if (c.reply) bits.push(`says “${c.reply}”`);
+  if (c.run.length) bits.push(`does ${c.run.join(', ')}`);
+  return bits.join(' and ');
+}
+
+function renderCustom() {
+  ui.cCount.textContent = custom.length ? String(custom.length) : '';
+  ui.cList.replaceChildren(...custom.map((c, i) => {
+    const li = document.createElement('li');
+    const text = document.createElement('div');
+    const b = document.createElement('b');
+    b.textContent = c.triggers[0];
+    text.append(b, describeCustom(c));
+    const del = document.createElement('button');
+    del.textContent = '×';
+    del.title = 'Forget this phrase';
+    del.setAttribute('aria-label', `Forget ${c.triggers[0]}`);
+    del.addEventListener('click', () => { custom.splice(i, 1); saveCustom(); renderCustom(); });
+    li.append(text, del);
+    return li;
+  }));
+}
+
+function addCustom(trigger, reply, run) {
+  const [entry] = sanitizeCustom([{ triggers: [trigger], reply, run }]);
+  if (!entry) return null;
+  custom = custom.filter((c) => !c.triggers.some((t) => t.toLowerCase() === entry.triggers[0].toLowerCase()));
+  custom.push(entry);
+  saveCustom();
+  renderCustom();
+  return entry;
+}
+
+/** "when I say X, say Y" / "forget X" / "what have I taught you" */
+function handleTeaching(raw) {
+  const t = parseTeach(raw);
+  if (!t) return null;
+  if (t.kind === 'teach') {
+    const e = addCustom(t.trigger, t.reply, t.run);
+    return e ? `Learned. When you say “${e.triggers[0]}”, I will ${describeCustom(e)}.` : 'I could not make sense of that phrase, sir.';
+  }
+  if (t.kind === 'forget') {
+    const before = custom.length;
+    custom = custom.filter((c) => !c.triggers.some((x) => x.toLowerCase() === t.trigger.toLowerCase()));
+    saveCustom(); renderCustom();
+    return custom.length < before ? `Forgotten: ${t.trigger}.` : `I have no taught phrase called ${t.trigger}.`;
+  }
+  if (!custom.length) return 'You have not taught me any phrases yet, sir.';
+  return `You have taught me ${custom.length}: ${custom.map((c) => c.triggers[0]).join(', ')}.`;
+}
+
+async function runCustom(cmd) {
+  const reply = fillReply(cmd.reply, {
+    time: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
+    date: new Date().toLocaleDateString(undefined, { weekday: 'long', month: 'long', day: 'numeric' }),
+    model: currentModel().name,
+    part: state.locked >= 0 ? scene.parts[state.locked].name : '',
+  });
+  if (reply) say(reply);
+  for (const step of (cmd.run || []).slice(0, 12)) {
+    const wait = /^wait (\d{3,4})$/i.exec(step.trim());
+    if (wait) { await sleep(Math.min(8000, Number(wait[1]))); continue; }
+    await perform(parseCommand(step, commandContext()));   // actions run quietly; the phrase's own reply is what is spoken
+    await sleep(500);
+  }
+}
+
+ui.cAdd.addEventListener('click', () => {
+  const run = ui.cRun.value.split(/\s*(?:,|\bthen\b|\band\b)\s*/i).map((x) => x.trim()).filter(Boolean);
+  const e = addCustom(ui.cTrigger.value, ui.cReply.value, run);
+  if (!e) { toast('Add a phrase of at least 3 letters, and a reply or an action', 3200); return; }
+  ui.cTrigger.value = ui.cReply.value = ui.cRun.value = '';
+  toast(`Learned “${e.triggers[0]}”`);
+});
+renderCustom();
 
 /* ---------- HUD feed ---------- */
 function lockInfo() {

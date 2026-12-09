@@ -53,7 +53,7 @@ export const friendlyError = (err) => {
   switch (err.code) {
     case 'no_key': return 'My language core is not configured, sir. Add a GEMINI_API_KEY, which has a free tier, or an ANTHROPIC_API_KEY, on the server.';
     case 'http_404': return 'The /api routes are not deployed, sir. The api folder needs to be in the repository root.';
-    case 'bad_key': return 'The server rejected its API key, sir. Check the key and redeploy.';
+    case 'bad_key': return `The server rejected its API key, sir. ${String(err.message || '').slice(0, 160)}`.trim();
     case 'rate_limited': return 'My language core is at its limit for the moment, sir. Free tiers allow only a few requests a minute. Try again shortly.';
     case 'timeout': return 'That took too long. Try again in a moment.';
     case 'offline': return 'I cannot reach the server. Questions and scanning need the /api routes running.';
